@@ -315,3 +315,5 @@ The smoke paraphrase "What are the steps to reset my dashboard password?" is exp
 **`tokens_per_minute` is stored and not enforced.** The token count is known only after the provider responds, so a correct atomic token window is left for later. Requests per minute are enforced.
 
 More detail lives in `src/main/resources/docs/`: `errors.md`, `routing.md`, `cache.md`, `streaming.md`, and `admin.md`.
+
+EOD
