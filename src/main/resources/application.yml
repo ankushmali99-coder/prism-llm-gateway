@@ -1,0 +1,103 @@
+server:
+  port: 8094
+  error:
+    include-message: never
+    include-stacktrace: never
+    include-binding-errors: never
+
+spring:
+  application:
+    name: prism-llm-gateway
+  threads:
+    virtual:
+      enabled: true
+  mvc:
+    async:
+      request-timeout: 120s
+  datasource:
+    url: ${PRISM_DB_URL:jdbc:postgresql://localhost:5432/prism}
+    username: ${PRISM_DB_USER:prism}
+    password: ${PRISM_DB_PASSWORD:prism}
+    hikari:
+      pool-name: prism-hikari
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 5000
+  flyway:
+    enabled: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+  info:
+    env:
+      enabled: false
+
+info:
+  app:
+    name: prism-llm-gateway
+    description: LLM gateway for Project Prism
+
+prism:
+  admin-key: ${PRISM_ADMIN_KEY:prism-admin-dev}
+  config-path: ${PRISM_CONFIG_PATH:}
+  default-completion-tokens: ${PRISM_DEFAULT_COMPLETION_TOKENS:64}
+  retry-jitter: ${PRISM_RETRY_JITTER:true}
+  cache-ttl: ${PRISM_CACHE_TTL:24h}
+  cache-max-candidates: ${PRISM_CACHE_MAX_CANDIDATES:32}
+  cache-temperature-limit: ${PRISM_CACHE_TEMPERATURE_LIMIT:0.2}
+  embedder-dir: ${PRISM_EMBEDDER_DIR:models/minilm}
+  provider-overrides:
+    alpha:
+      base-url: ${PRISM_PROVIDER_ALPHA_BASE_URL:}
+      api-key: ${PRISM_PROVIDER_ALPHA_API_KEY:}
+    beta:
+      base-url: ${PRISM_PROVIDER_BETA_BASE_URL:}
+      api-key: ${PRISM_PROVIDER_BETA_API_KEY:}
+  gateway:
+    default-provider: openai
+    request-timeout: ${PRISM_UPSTREAM_READ_TIMEOUT:60s}
+    connect-timeout: ${PRISM_UPSTREAM_CONNECT_TIMEOUT:10s}
+    max-request-bytes: 1048576
+    short-prompt-limit: 100
+    providers:
+      openai:
+        base-url: https://api.openai.com
+        api-key: ${OPENAI_API_KEY:}
+        chat-path: /v1/chat/completions
+        api-key-required: true
+        model: gpt-4o-mini
+      ollama:
+        base-url: ${OLLAMA_BASE_URL:http://127.0.0.1:11434}
+        api-key: ${OLLAMA_API_KEY:}
+        chat-path: /v1/chat/completions
+        api-key-required: false
+        model: llama3.2
+    models:
+      fast:
+        provider: openai
+        model: gpt-4o-mini
+        fallbacks:
+          - provider: ollama
+            model: llama3.2
+      smart:
+        provider: openai
+        model: gpt-4o
+        fallbacks:
+          - provider: ollama
+            model: llama3.2
+    pricing:
+      gpt-4o-mini:
+        input-per-1m: "0.15"
+        output-per-1m: "0.60"
+      gpt-4o:
+        input-per-1m: "2.50"
+        output-per-1m: "10.00"
+      llama3.2:
+        input-per-1m: "0"
+        output-per-1m: "0"

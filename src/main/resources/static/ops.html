@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prism ops</title>
+<style>
+body { font: 15px/1.45 system-ui, sans-serif; margin: 24px; background: #fff; color: #1a1a1a; }
+form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+label { font-weight: 600; }
+input { font: inherit; padding: 6px 8px; }
+button { font: inherit; padding: 6px 12px; }
+#message { min-height: 1.4em; }
+.note { max-width: 70rem; }
+.wrap { overflow-x: auto; }
+table { border-collapse: collapse; margin: 8px 0 16px; }
+th, td { border: 1px solid #ccc; padding: 4px 8px; text-align: left; white-space: nowrap; vertical-align: top; background: #fff; color: #1a1a1a; }
+th { background: #f4f4f4; }
+caption { text-align: left; font-weight: 600; padding-bottom: 6px; }
+</style>
+</head>
+<body>
+<h1>Prism ops</h1>
+<form id="ops-form">
+<label for="adminKey">Admin key</label>
+<input id="adminKey" type="password" autocomplete="off">
+<button type="submit">Refresh</button>
+</form>
+<p id="message" role="status"></p>
+
+<h2>Usage by key</h2>
+<p class="note">This table is this UTC month. A mid-month date still includes the whole month, because usage is one row per key per calendar month.</p>
+<p id="range"></p>
+<div class="wrap">
+<table id="usage">
+<caption>this UTC month</caption>
+<thead>
+<tr>
+<th>Team</th>
+<th>Virtual key</th>
+<th>requests</th>
+<th>prompt_tokens</th>
+<th>completion_tokens</th>
+<th>cache_hits</th>
+<th>cost_usd</th>
+<th>reserved_usd (in-flight budget, not spend)</th>
+<th>logged_prompt_tokens</th>
+<th>logged_completion_tokens</th>
+</tr>
+</thead>
+<tbody></tbody>
+</table>
+</div>
+<p class="note">logged_prompt_tokens and logged_completion_tokens are tokens recorded on accepted responses, including tokens replayed by a cache hit. Settled prompt_tokens and completion_tokens do not count a cache hit again.</p>
+
+<h2>Recent requests</h2>
+<p class="note">Newest first. Rejections stay in this table.</p>
+<div class="wrap">
+<table id="logs">
+<thead>
+<tr>
+<th>created_at</th>
+<th>virtual_key</th>
+<th>requested_model</th>
+<th>resolved_provider</th>
+<th>resolved_model</th>
+<th>status</th>
+<th>http_status</th>
+<th>prompt_tokens</th>
+<th>completion_tokens</th>
+<th>cost_usd</th>
+<th>cache</th>
+<th>fallback</th>
+<th>retries</th>
+<th>latency_ms</th>
+<th>route_reason</th>
+<th>error_code</th>
+</tr>
+</thead>
+<tbody></tbody>
+</table>
+</div>
+
+<h2>Cache hit rate</h2>
+<p class="note">rejected_* rows are not misses.</p>
+<div class="wrap">
+<table id="cache">
+<thead>
+<tr>
+<th>Scope</th>
+<th>hits</th>
+<th>misses</th>
+<th>hit_rate</th>
+<th>percent</th>
+<th>month</th>
+<th>month_requests</th>
+<th>month_cache_hits</th>
+</tr>
+</thead>
+<tbody></tbody>
+</table>
+</div>
+
+<script>
+const KEYS = [
+  { team: "search", key: "prism-sk-search-1a2b3c" },
+  { team: "research", key: "prism-sk-research-4d5e6f" },
+  { team: "free-tier", key: "prism-sk-free-7g8h9i" },
+  { team: "budget-demo", key: "prism-sk-budget-demo-0j1k2l" }
+];
+const STORAGE = "prism.ops.admin";
+
+const form = document.getElementById("ops-form");
+const keyInput = document.getElementById("adminKey");
+const message = document.getElementById("message");
+const range = document.getElementById("range");
+
+form.addEventListener("submit", function (event) {
+  event.preventDefault();
+  refresh();
+});
+
+const stored = sessionStorage.getItem(STORAGE);
+if (stored) {
+  keyInput.value = stored;
+}
+
+function utcMonthRange() {
+  const now = new Date();
+  const year = now.getUTCFullYear();
+  const month = String(now.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(now.getUTCDate()).padStart(2, "0");
+  return { from: year + "-" + month + "-01", to: year + "-" + month + "-" + day };
+}
+
+function text(value) {
+  if (value === null || value === undefined) {
+    return "";
+  }
+  return String(value);
+}
+
+function money(value) {
+  return typeof value === "string" ? value : "";
+}
+
+function percentFromRate(rate) {
+  const raw = String(rate);
+  if (!/^-?\d+(\.\d+)?$/.test(raw)) {
+    return "";
+  }
+  const negative = raw.startsWith("-");
+  const unsigned = negative ? raw.slice(1) : raw;
+  const parts = unsigned.split(".");
+  const digits = parts[0] + (parts[1] || "") + "00";
+  const point = parts[0].length + 2;
+  const left = digits.slice(0, point).replace(/^0+(?=\d)/, "");
+  const right = digits.slice(point).replace(/0+$/, "");
+  const shown = right ? left + "." + right : left;
+  return (negative ? "-" : "") + shown + "%";
+}
+
+function cell(value) {
+  const item = document.createElement("td");
+  item.textContent = value;
+  return item;
+}
+
+function row(values) {
+  const line = document.createElement("tr");
+  values.forEach(function (value) {
+    line.appendChild(cell(value));
+  });
+  return line;
+}
+
+function tbody(id) {
+  return document.querySelector("#" + id + " tbody");
+}
+
+function clearTables() {
+  tbody("usage").replaceChildren();
+  tbody("logs").replaceChildren();
+  tbody("cache").replaceChildren();
+  range.textContent = "";
+}
+
+async function read(path, token) {
+  const response = await fetch(path, { method: "GET", headers: { Authorization: "Bearer " + token } });
+  const raw = await response.text();
+  let body = null;
+  if (raw) {
+    try {
+      body = JSON.parse(raw);
+    } catch (ignored) {
+      body = null;
+    }
+  }
+  return { status: response.status, body: body };
+}
+
+function failureText(result) {
+  const detail = result.body && result.body.error && result.body.error.message ? result.body.error.message : "";
+  return detail ? result.status + " " + detail : String(result.status);
+}
+
+function usageValues(team, key, result) {
+  if (!result || result.status !== 200 || !result.body) {
+    return [team, key, "", "", "", "", "", "", "", ""];
+  }
+  const body = result.body;
+  return [
+    team,
+    key,
+    text(body.requests),
+    text(body.prompt_tokens),
+    text(body.completion_tokens),
+    text(body.cache_hits),
+    money(body.cost_usd),
+    money(body.reserved_usd),
+    text(body.logged_prompt_tokens),
+    text(body.logged_completion_tokens)
+  ];
+}
+
+function cacheValues(scope, result) {
+  if (!result || result.status !== 200 || !result.body) {
+    return [scope, "", "", "", "", "", "", ""];
+  }
+  const body = result.body;
+  return [
+    scope,
+    text(body.hits),
+    text(body.misses),
+    text(body.hit_rate),
+    percentFromRate(body.hit_rate),
+    text(body.month),
+    text(body.month_requests),
+    text(body.month_cache_hits)
+  ];
+}
+
+function logValues(entry) {
+  return [
+    text(entry.created_at),
+    text(entry.virtual_key),
+    text(entry.requested_model),
+    text(entry.resolved_provider),
+    text(entry.resolved_model),
+    text(entry.status),
+    text(entry.http_status),
+    text(entry.prompt_tokens),
+    text(entry.completion_tokens),
+    money(entry.cost_usd),
+    text(entry.cache),
+    text(entry.fallback),
+    text(entry.retries),
+    text(entry.latency_ms),
+    text(entry.route_reason),
+    text(entry.error_code)
+  ];
+}
+
+async function refresh() {
+  const token = keyInput.value;
+  if (!token) {
+    message.textContent = "Enter the admin key.";
+    return;
+  }
+  const span = utcMonthRange();
+  const jobs = KEYS.map(function (item) {
+    return read("/admin/usage?key=" + encodeURIComponent(item.key) + "&from=" + span.from + "&to=" + span.to, token);
+  });
+  jobs.push(read("/admin/logs?limit=50", token));
+  jobs.push(read("/admin/cache/stats", token));
+  KEYS.forEach(function (item) {
+    jobs.push(read("/admin/cache/stats?key=" + encodeURIComponent(item.key), token));
+  });
+  let results;
+  try {
+    results = await Promise.all(jobs);
+  } catch (ignored) {
+    message.textContent = "Could not reach the gateway.";
+    return;
+  }
+  const denied = results.find(function (result) { return result.status === 401; });
+  if (denied) {
+    sessionStorage.removeItem(STORAGE);
+    clearTables();
+    const detail = denied.body && denied.body.error && denied.body.error.message;
+    message.textContent = detail || "Invalid API key.";
+    return;
+  }
+  sessionStorage.setItem(STORAGE, token);
+  const problems = results.filter(function (result) { return result.status !== 200; });
+  message.textContent = problems.length ? problems.map(failureText).join(" ") : "";
+  range.textContent = "this UTC month (" + span.from + " to " + span.to + ")";
+
+  const usageBody = tbody("usage");
+  usageBody.replaceChildren();
+  KEYS.forEach(function (item, index) {
+    usageBody.appendChild(row(usageValues(item.team, item.key, results[index])));
+  });
+
+  const logBody = tbody("logs");
+  logBody.replaceChildren();
+  const logs = results[KEYS.length];
+  if (logs.status === 200 && logs.body && Array.isArray(logs.body.logs)) {
+    logs.body.logs.forEach(function (entry) {
+      logBody.appendChild(row(logValues(entry)));
+    });
+  }
+
+  const cacheBody = tbody("cache");
+  cacheBody.replaceChildren();
+  cacheBody.appendChild(row(cacheValues("all keys", results[KEYS.length + 1])));
+  KEYS.forEach(function (item, index) {
+    cacheBody.appendChild(row(cacheValues(item.team, results[KEYS.length + 2 + index])));
+  });
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,2 @@
+org.springframework.context.ApplicationContextInitializer=\
+com.airtribe.prism.gateway.support.EmbeddedPostgresInitializer
